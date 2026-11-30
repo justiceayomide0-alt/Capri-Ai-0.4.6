@@ -1,0 +1,85 @@
+name: Build Capri APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Unpack project and find gradlew
+        run: |
+          set -e
+          ZIP=$(ls ./*.zip 2>/dev/null | head -1 || true)
+          if [ -n "$ZIP" ]; then
+            echo "Unzipping $ZIP"
+            mkdir -p _src
+            unzip -q "$ZIP" -d _src
+          fi
+          GRADLEW=$(find . -name gradlew -not -path '*/third_party/*' -not -path './.git/*' | head -1)
+          if [ -z "$GRADLEW" ]; then
+            echo "ERROR: gradlew not found. Did you upload the project zip?"
+            exit 1
+          fi
+          PROJECT_DIR=$(cd "$(dirname "$GRADLEW")" && pwd)
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project found at: $PROJECT_DIR"
+
+      - name: Build for arm64 phones only
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          sed -i 's/abiFilters += listOf("arm64-v8a", "x86_64")/abiFilters += listOf("arm64-v8a")/' app/build.gradle.kts
+          grep -n "abiFilters" app/build.gradle.kts
+
+      - name: Install NDK and CMake
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "ndk;28.2.13676358" "cmake;3.22.1"
+
+      - name: Build release APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Collect APK
+        run: |
+          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/release" -name '*.apk' | head -1)
+          if [ -z "$APK" ]; then
+            echo "ERROR: no APK was produced"
+            exit 1
+          fi
+          mkdir -p dist
+          cp "$APK" dist/Capri-Mobile-0.4.5.apk
+          ls -lh dist
+
+      - name: Save APK as a run artifact (backup)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Capri-Mobile-apk
+          path: dist/Capri-Mobile-0.4.5.apk
+
+      - name: Publish APK as a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "apk-${{ github.run_number }}" dist/Capri-Mobile-0.4.5.apk \
+            --title "Capri Mobile 0.4.5 APK (build ${{ github.run_number }})" \
+            --notes "Tap the .apk below to download, then open it to install."
