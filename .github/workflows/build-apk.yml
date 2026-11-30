@@ -41,6 +41,33 @@ jobs:
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Project found at: $PROJECT_DIR"
 
+      - name: Restore missing llama.cpp models folders
+        run: |
+          set -e
+          LLAMA="$PROJECT_DIR/third_party/llama.cpp"
+          TAG=$(grep -o 'tag b[0-9]*' "$PROJECT_DIR/app/src/main/cpp/CMakeLists.txt" | head -1 | awk '{print $2}')
+          TAG=${TAG:-b11932}
+          echo "Using llama.cpp tag: $TAG"
+          git clone --depth 1 --branch "$TAG" https://github.com/ggml-org/llama.cpp.git /tmp/llama-upstream
+          for D in src/models tools/mtmd/models; do
+            if [ ! -d "$LLAMA/$D" ]; then
+              echo "Restoring $D"
+              cp -r "/tmp/llama-upstream/$D" "$LLAMA/$D"
+            fi
+          done
+          MISSING=0
+          for F in $(grep -oE 'models/[A-Za-z0-9_.-]+\.(cpp|h)' "$LLAMA/tools/mtmd/CMakeLists.txt" | sort -u); do
+            if [ ! -f "$LLAMA/tools/mtmd/$F" ]; then
+              echo "STILL MISSING: tools/mtmd/$F"
+              MISSING=1
+            fi
+          done
+          if [ "$MISSING" = "1" ]; then
+            echo "ERROR: tag $TAG does not match this project's llama.cpp version"
+            exit 1
+          fi
+          echo "All models files restored"
+
       - name: Build for arm64 phones only
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
