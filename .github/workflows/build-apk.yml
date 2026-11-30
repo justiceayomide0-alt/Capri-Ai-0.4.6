@@ -74,6 +74,12 @@ jobs:
           sed -i 's/abiFilters += listOf("arm64-v8a", "x86_64")/abiFilters += listOf("arm64-v8a")/' app/build.gradle.kts
           grep -n "abiFilters" app/build.gradle.kts
 
+      - name: Turn on v1 signing for the fallback key
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          sed -i 's/signingConfigs {/signingConfigs {\n        getByName("debug") {\n            enableV1Signing = true\n            enableV2Signing = true\n            enableV3Signing = true\n        }/' app/build.gradle.kts
+          sed -n '/signingConfigs {/,/^    }/p' app/build.gradle.kts | head -12
+
       - name: Install NDK and CMake
         run: |
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
