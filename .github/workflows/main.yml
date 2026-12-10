@@ -1,87 +1,94 @@
-name: Build iBar 17
+name: Build OrbAI ARM64 APK
 
 on:
-  workflow_dispatch:
   push:
-    branches: [main, master]
-
-permissions:
-  contents: write
+    branches: [ main, master ]
+  workflow_dispatch:
 
 jobs:
-  build:
+  build-arm64-apk:
+    name: Build arm64-v8a APK
     runs-on: ubuntu-latest
-    timeout-minutes: 60
 
     steps:
-      - name: Check out repo
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: "17"
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 34 platform & build-tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.9"
+          gradle-version: '8.9'
 
-      - name: Unpack project
+      - name: Target ARMv8 64-bit (arm64-v8a) ABI
         run: |
-          set -e
-          ZIPS=$(ls ./*.zip 2>/dev/null || true)
-          if [ -z "$ZIPS" ]; then
-            echo "ERROR: no .zip found in the repo. Upload the iBar 17 source zip."
-            exit 1
-          fi
-          mkdir -p _src
-          for Z in $ZIPS; do
-            echo "Unzipping $Z"
-            unzip -q -o "$Z" -d _src
-          done
-          D=$(find _src -type d -path "*/app/src/main/java/app/ibar" | head -1)
-          if [ -z "$D" ]; then
-            echo "ERROR: the iBar 17 project was not found in the zip."
-            exit 1
-          fi
-          ROOT=$(cd "$D/../../../../../.." && pwd)
-          echo "PROJECT_DIR=$ROOT" >> "$GITHUB_ENV"
-          echo "Project at: $ROOT"
+          python3 - <<'EOF'
+          from pathlib import Path
+          gradle_file = Path("app/build.gradle.kts")
+          text = gradle_file.read_text(encoding="utf-8")
+          if "arm64-v8a" not in text:
+              text = text.replace(
+                  "defaultConfig {",
+                  'defaultConfig {\n        ndk { abiFilters += listOf("arm64-v8a") }',
+                  1,
+              )
+              gradle_file.write_text(text, encoding="utf-8")
+          EOF
 
-      - name: Accept SDK licenses
+      - name: Run unit tests & build Debug + Release APKs
         run: |
-          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" "platforms;android-35" "build-tools;34.0.0"
-
-      - name: Build the APK
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: gradle --no-daemon --stacktrace assembleDebug
-
-      - name: Collect APK
-        run: |
-          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "$APK" ]; then
-            echo "ERROR: no APK was produced"
-            exit 1
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            GRADLE_CMD="./gradlew"
+          else
+            GRADLE_CMD="gradle"
           fi
-          mkdir -p dist
-          cp "$APK" dist/iBar17.apk
-          sha256sum dist/iBar17.apk
-          ls -lh dist
+          $GRADLE_CMD testDebugUnitTest assembleDebug assembleRelease --no-daemon
 
-      - name: Save APK as a run artifact (backup)
+      - name: Zipalign and sign ARMv8 64-bit APKs
+        run: |
+          mkdir -p dist-apks
+          cp app/build/outputs/apk/debug/app-debug.apk dist-apks/OrbAI-arm64-v8a-debug.apk
+
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
+          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          ALIGNED_APK="dist-apks/app-release-aligned.apk"
+          SIGNED_APK="dist-apks/OrbAI-arm64-v8a-release.apk"
+
+          keytool -genkeypair -v \
+            -keystore orbai-release.keystore \
+            -alias orbai \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass orbai1234 -keypass orbai1234 \
+            -dname "CN=OrbAI, OU=Companion, O=OrbAI, L=Local, S=NA, C=US"
+
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks orbai-release.keystore \
+            --ks-key-alias orbai \
+            --ks-pass pass:orbai1234 \
+            --key-pass pass:orbai1234 \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+
+          rm -f "$ALIGNED_APK" orbai-release.keystore
+
+      - name: Upload ARM64 APKs
         uses: actions/upload-artifact@v4
         with:
-          name: iBar17-apk
-          path: dist/iBar17.apk
-
-      - name: Publish APK as a release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "ibar-${{ github.run_number }}" dist/iBar17.apk \
-            --title "iBar 17 (build ${{ github.run_number }})" \
-            --notes "Tap the .apk below to download, then open it to install."
+          name: orbai-arm64-v8a-apks
+          path: dist-apks/*.apk
+          retention-days: 30
