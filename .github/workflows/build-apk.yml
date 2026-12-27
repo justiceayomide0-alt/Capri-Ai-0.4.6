@@ -16,6 +16,13 @@ jobs:
         run: |
           if [ -z "$(find . -name gradlew)" ]; then unzip -q "$(ls *.zip | head -1)" -d unzipped; fi
           echo "P=$(dirname "$(find . -name gradlew -not -path '*/third_party/*' | head -1)")" >> $GITHUB_ENV
+      - name: Add the missing llama.cpp model files
+        run: |
+          git clone -q --depth 1 --branch b11932 https://github.com/ggml-org/llama.cpp /tmp/llama
+          L="$P/third_party/llama.cpp"
+          mkdir -p "$L/src/models" "$L/tools/mtmd/models"
+          cp -r /tmp/llama/src/models/. "$L/src/models/"
+          cp -r /tmp/llama/tools/mtmd/models/. "$L/tools/mtmd/models/"
       - name: Android tools
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
